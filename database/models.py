@@ -333,6 +333,7 @@ class RecruitmentSettings(Base):
     panel_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     panel_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     ticket_category_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    archive_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     accepted_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     panel_title: Mapped[str] = mapped_column(String(100), default="Вступление в клан")
     panel_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -413,6 +414,8 @@ class RecruitmentApplication(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime, server_default=func.now())
     reviewed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
     closed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
+    closed_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    archive_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
 
     guild: Mapped["Guild"] = relationship(back_populates="recruitment_applications")
 

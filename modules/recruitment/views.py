@@ -250,7 +250,7 @@ class RecruitmentTicketView(discord.ui.View):
             )
             return
         await interaction.followup.send(
-            embed=EmbedBuilder.success("Заявка закрыта", "Канал сохранён в архивном состоянии."),
+            embed=EmbedBuilder.success("Заявка закрыта", "Переписка и PNG-снимки сохранены в закрытом журнале. Канал перенесён в скрытый архив."),
             ephemeral=True,
         )
 

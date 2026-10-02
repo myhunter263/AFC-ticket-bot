@@ -411,44 +411,18 @@ class RecruitmentService:
         cls, interaction: discord.Interaction, application_id: int
     ) -> RecruitmentApplication:
         from database.session import async_session_maker
+        from modules.recruitment.archive import archive_application
+        from utils.permissions import PermissionChecker
 
         async with async_session_maker() as session:
-            application = await cls.get_application(session, application_id)
-            if application is None or application.guild_id != interaction.guild_id:
-                raise RecruitmentError("Заявка не найдена.")
-            if application.status == "PENDING":
-                raise RecruitmentError("Сначала примите или отклоните заявку.")
-            if application.closed_at is None:
-                application.closed_at = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-                await AuditService.log(
-                    session,
-                    guild_id=application.guild_id,
-                    user_id=interaction.user.id,
-                    user_name=str(interaction.user),
-                    action="RECRUITMENT_CLOSED",
-                    target_type="RECRUITMENT_APPLICATION",
-                    target_id=application.id,
-                )
-                await session.commit()
-            member = interaction.guild.get_member(application.user_id)
-            if member and isinstance(interaction.channel, discord.TextChannel):
-                await interaction.channel.set_permissions(
-                    member,
-                    view_channel=True,
-                    send_messages=False,
-                    read_message_history=True,
-                    reason=f"Recruitment closed by {interaction.user}",
-                )
-                if not interaction.channel.name.startswith("closed-"):
-                    await interaction.channel.edit(
-                        name=f"closed-{interaction.channel.name}"[:100],
-                        reason=f"Recruitment closed by {interaction.user}",
-                    )
-            logger.info(
-                "RECRUITMENT_CLOSED guild=%s moderator=%s application=%s",
-                application.guild_id, interaction.user.id, application.id,
-            )
-            return application
+            if not await PermissionChecker.is_recruitment_staff(interaction, session):
+                raise RecruitmentError("Требуется роль рекрутера.")
+        try:
+            return await archive_application(interaction.guild, application_id, interaction.user.id)
+        except (OSError, ValueError) as exc:
+            logger.exception("Recruitment archive failed: %s", application_id)
+            raise RecruitmentError(str(exc)) from exc
+
 
     @classmethod
     async def refresh_message(cls, bot: discord.Client, application_id: int) -> None:
