@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+from enum import StrEnum
 from typing import List, Optional
 
 from sqlalchemy import (
@@ -58,8 +59,8 @@ class Guild(Base):
     role_panels: Mapped[List["RolePanel"]] = relationship(
         back_populates="guild", cascade="all, delete-orphan"
     )
-    recruitment_settings: Mapped[Optional["RecruitmentSettings"]] = relationship(
-        back_populates="guild", cascade="all, delete-orphan", uselist=False
+    recruitment_settings: Mapped[List["RecruitmentSettings"]] = relationship(
+        back_populates="guild", cascade="all, delete-orphan"
     )
     recruitment_applications: Mapped[List["RecruitmentApplication"]] = relationship(
         back_populates="guild", cascade="all, delete-orphan"
@@ -323,13 +324,22 @@ class RolePanelItem(Base):
     __table_args__ = (UniqueConstraint("panel_id", "role_id", name="uq_role_panel_role"),)
 
 
+class ApplicationKind(StrEnum):
+    MEMBERSHIP = "MEMBERSHIP"
+    ALLIANCE = "ALLIANCE"
+    AIRCRAFT = "AIRCRAFT"
+
+
 class RecruitmentSettings(Base):
     __tablename__ = "recruitment_settings"
+    __table_args__ = (UniqueConstraint("guild_id", "kind", name="uq_recruitment_guild_kind"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     guild_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("guilds.id", ondelete="CASCADE"), unique=True
+        BigInteger, ForeignKey("guilds.id", ondelete="CASCADE")
     )
+    kind: Mapped[str] = mapped_column(String(20), server_default=ApplicationKind.MEMBERSHIP)
+    applicant_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     panel_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     panel_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     ticket_category_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
@@ -403,6 +413,7 @@ class RecruitmentApplication(Base):
         BigInteger, ForeignKey("guilds.id", ondelete="CASCADE"), index=True
     )
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    kind: Mapped[str] = mapped_column(String(20), server_default=ApplicationKind.MEMBERSHIP)
     ticket_channel_id: Mapped[Optional[int]] = mapped_column(
         BigInteger, nullable=True, unique=True
     )

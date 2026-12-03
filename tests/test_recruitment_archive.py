@@ -173,6 +173,7 @@ async def test_concurrent_close_has_one_receipt(scenario):
 async def test_archive_configuration_is_private_and_persisted(scenario):
     s = scenario
     default_role, bot, admin, recruiter = [Mock() for _ in range(4)]
+    admin.is_default.return_value = False
     category = Mock(spec=discord.CategoryChannel); category.id = 44
     log = Mock(spec=discord.TextChannel); log.id = 55
     guild = SimpleNamespace(id=s.guild.id, default_role=default_role, me=bot, text_channels=[],

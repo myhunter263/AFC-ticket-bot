@@ -6,7 +6,13 @@ import discord
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import RecruitmentSettings, RecruitmentStaffRole, StaffRole
+from database.models import (
+    ApplicationKind,
+    RecruitmentApplication,
+    RecruitmentSettings,
+    RecruitmentStaffRole,
+    StaffRole,
+)
 
 
 class PermissionChecker:
@@ -90,15 +96,21 @@ class PermissionChecker:
     async def is_recruitment_staff(
         interaction: discord.Interaction,
         session: AsyncSession,
+        application: RecruitmentApplication | None,
     ) -> bool:
         """Centralized recruitment permission check for every management action."""
-        if interaction.guild_id is None or not isinstance(interaction.user, discord.Member):
+        if (
+            application is None or application.guild_id != interaction.guild_id
+            or application.ticket_channel_id != interaction.channel_id
+            or not isinstance(interaction.user, discord.Member)
+        ):
             return False
-        if interaction.user.guild_permissions.administrator:
+        if application.kind == ApplicationKind.MEMBERSHIP and interaction.user.guild_permissions.administrator:
             return True
         settings_id = await session.scalar(
             select(RecruitmentSettings.id).where(
-                RecruitmentSettings.guild_id == interaction.guild_id
+                RecruitmentSettings.guild_id == interaction.guild_id,
+                RecruitmentSettings.kind == application.kind,
             )
         )
         if settings_id is None:
@@ -109,4 +121,4 @@ class PermissionChecker:
             )
         )
         allowed_role_ids = set(result.scalars().all())
-        return any(role.id in allowed_role_ids for role in interaction.user.roles)
+        return any(role.id != interaction.guild_id and role.id in allowed_role_ids for role in interaction.user.roles)

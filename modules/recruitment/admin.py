@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import discord
-from sqlalchemy import delete
+from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 
-from database.models import RecruitmentQuestion, RecruitmentStaffRole
+from database.models import (
+    ApplicationKind,
+    RecruitmentApplication,
+    RecruitmentQuestion,
+    RecruitmentStaffRole,
+)
 from database.session import async_session_maker
-from modules.recruitment.service import RecruitmentError, RecruitmentService
+from modules.recruitment.service import (
+    PANEL_TITLES,
+    RecruitmentError,
+    RecruitmentService,
+)
 from modules.roles.service import RoleAssignmentError, RolePanelService
 from services.audit_service import AuditService
 from utils.embeds import EmbedBuilder
@@ -29,8 +39,8 @@ class AdminOnlyView(discord.ui.View):
 
 def settings_embed(settings) -> discord.Embed:
     embed = discord.Embed(
-        title="Вступление в клан",
-        description="Настройка постоянной панели, формы и recruitment tickets.",
+        title=PANEL_TITLES[settings.kind],
+        description="Настройка панели, анкеты и приватных каналов заявок.",
         color=0x5865F2,
     )
     embed.add_field(
@@ -47,13 +57,15 @@ def settings_embed(settings) -> discord.Embed:
         value=f"<#{settings.ticket_category_id}>" if settings.ticket_category_id else "Не выбрана",
         inline=True,
     )
-    embed.add_field(
-        name="Роль после принятия",
-        value=f"<@&{settings.accepted_role_id}>" if settings.accepted_role_id else "Не выбрана",
-        inline=True,
-    )
+    aircraft = settings.kind == ApplicationKind.AIRCRAFT
+    role_id = settings.applicant_role_id if aircraft else settings.accepted_role_id
+    embed.add_field(name="Роль покупателей" if aircraft else "Роль после принятия",
+                    value=f"<@&{role_id}>" if role_id else "Не выбрана", inline=True)
     staff = ", ".join(f"<@&{row.role_id}>" for row in settings.staff_roles) or "Не выбраны"
-    embed.add_field(name="Роли рекрутеров", value=staff[:1024], inline=False)
+    embed.add_field(
+        name="Роли сотрудников и пинга" if settings.kind != ApplicationKind.MEMBERSHIP else "Роли рекрутеров",
+        value=staff[:1024], inline=False,
+    )
     embed.add_field(
         name="Форма",
         value=f"{len([q for q in settings.questions if q.enabled])} активных вопросов",
@@ -69,10 +81,11 @@ def settings_embed(settings) -> discord.Embed:
 
 
 class RecruitmentAdminView(AdminOnlyView):
-    def __init__(self, guild_id: int, settings_id: int) -> None:
+    def __init__(self, guild_id: int, settings_id: int, kind: ApplicationKind = ApplicationKind.MEMBERSHIP) -> None:
         super().__init__(timeout=300)
         self.guild_id = guild_id
         self.settings_id = settings_id
+        self.kind = kind
 
     @classmethod
     async def create(cls, guild_id: int):
@@ -95,7 +108,7 @@ class RecruitmentAdminView(AdminOnlyView):
         if await _require_admin(interaction):
             await interaction.response.send_message(
                 embed=EmbedBuilder.info(
-                    "Каналы recruitment",
+                    "Каналы заявок",
                     "Выберите канал постоянной панели и категорию приватных тикетов.",
                 ),
                 view=RecruitmentChannelsView(self.guild_id, self.settings_id),
@@ -107,10 +120,12 @@ class RecruitmentAdminView(AdminOnlyView):
         if await _require_admin(interaction):
             await interaction.response.send_message(
                 embed=EmbedBuilder.info(
-                    "Роли recruitment",
-                    "Выберите роли рекрутеров и отдельную роль, выдаваемую после принятия.",
+                    "Роли панели",
+                    "Выберите сотрудников для обработки и пинга, а также роль покупателей."
+                    if self.kind == ApplicationKind.AIRCRAFT
+                    else "Выберите сотрудников и, при необходимости, роль, выдаваемую после принятия.",
                 ),
-                view=RecruitmentRolesView(self.guild_id, self.settings_id),
+                view=RecruitmentRolesView(self.guild_id, self.settings_id, self.kind),
                 ephemeral=True,
             )
 
@@ -195,7 +210,7 @@ class RecruitmentAdminView(AdminOnlyView):
         )
 
 
-class RecruitmentPanelTextModal(discord.ui.Modal, title="Панель вступления"):
+class RecruitmentPanelTextModal(discord.ui.Modal, title="Текст панели заявок"):
     def __init__(self, settings) -> None:
         super().__init__()
         self.settings_id = settings.id
@@ -259,7 +274,7 @@ class RecruitmentChannelsView(AdminOnlyView):
         self.panel_channel.callback = self._panel_selected
         self.add_item(self.panel_channel)
         self.ticket_category = discord.ui.ChannelSelect(
-            placeholder="Категория recruitment tickets",
+            placeholder="Категория приватных заявок",
             channel_types=[discord.ChannelType.category], row=1,
         )
         self.ticket_category.callback = self._category_selected
@@ -296,20 +311,27 @@ class RecruitmentChannelsView(AdminOnlyView):
 
 
 class RecruitmentRolesView(AdminOnlyView):
-    def __init__(self, guild_id: int, settings_id: int) -> None:
+    def __init__(self, guild_id: int, settings_id: int, kind: ApplicationKind = ApplicationKind.MEMBERSHIP) -> None:
         super().__init__(timeout=180)
         self.guild_id = guild_id
         self.settings_id = settings_id
+        self.kind = kind
+        aircraft = kind == ApplicationKind.AIRCRAFT
         self.staff_select = discord.ui.RoleSelect(
-            placeholder="Роли рекрутеров", min_values=1, max_values=10, row=0
+            placeholder="Роли рекрутеров" if kind == ApplicationKind.MEMBERSHIP else "Сотрудники и пинг",
+            min_values=1, max_values=10, row=0
         )
         self.staff_select.callback = self._staff_selected
         self.add_item(self.staff_select)
         self.accepted_select = discord.ui.RoleSelect(
-            placeholder="Роль после принятия", min_values=1, max_values=1, row=1
+            placeholder="Роль покупателей" if aircraft else "Роль после принятия", min_values=1, max_values=1, row=1
         )
         self.accepted_select.callback = self._accepted_selected
         self.add_item(self.accepted_select)
+        if kind != ApplicationKind.MEMBERSHIP:
+            self.remove_item(self.clear_staff)
+        if aircraft:
+            self.remove_item(self.clear_accepted)
 
     async def _staff_selected(self, interaction: discord.Interaction) -> None:
         roles = list(self.staff_select.values)
@@ -319,23 +341,77 @@ class RecruitmentRolesView(AdminOnlyView):
                     embed=EmbedBuilder.error("Недопустимая роль", role.name), ephemeral=True
                 )
                 return
-        async with async_session_maker() as session:
-            await session.execute(
-                delete(RecruitmentStaffRole).where(
-                    RecruitmentStaffRole.settings_id == self.settings_id
-                )
+        guild = interaction.guild
+        if (
+            self.kind != ApplicationKind.MEMBERSHIP and not guild.me.guild_permissions.mention_everyone
+            and any(not role.mentionable for role in roles)
+        ):
+            await interaction.response.send_message(
+                embed=EmbedBuilder.error("Пинг не настроен",
+                    "Для выбранных ролей боту нужно серверное право «Упоминать @everyone, @here и все роли»."),
+                ephemeral=True,
             )
-            session.add_all([
-                RecruitmentStaffRole(settings_id=self.settings_id, role_id=role.id)
-                for role in roles
-            ])
-            await session.commit()
-        await interaction.response.send_message(
-            embed=EmbedBuilder.success("Роли рекрутеров сохранены"), ephemeral=True
-        )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        updated = []
+        try:
+            async with async_session_maker() as session:
+                settings = await RecruitmentService.get_settings_by_id(session, self.settings_id, lock=True)
+                if self.kind != ApplicationKind.MEMBERSHIP:
+                    old_ids = {row.role_id for row in settings.staff_roles}
+                    open_channels = await session.scalars(
+                        select(RecruitmentApplication.ticket_channel_id).where(
+                            RecruitmentApplication.guild_id == guild.id,
+                            RecruitmentApplication.kind == settings.kind,
+                            RecruitmentApplication.closed_at.is_(None),
+                        ).with_for_update()
+                    )
+                    for channel_id in open_channels:
+                        if channel_id is None:
+                            continue
+                        try:
+                            channel = await guild.fetch_channel(channel_id)
+                        except discord.NotFound:
+                            continue
+                        if not isinstance(channel, discord.TextChannel):
+                            continue
+                        old_overwrites = channel.overwrites
+                        new_overwrites = {target: value for target, value in old_overwrites.items()
+                                          if target.id not in old_ids}
+                        new_overwrites.update({role: RecruitmentService.staff_overwrite() for role in roles})
+                        await channel.edit(overwrites=new_overwrites, reason="Hector application staff updated")
+                        updated.append((channel, old_overwrites))
+                await session.execute(delete(RecruitmentStaffRole).where(RecruitmentStaffRole.settings_id == settings.id))
+                session.add_all([RecruitmentStaffRole(settings_id=settings.id, role_id=role.id) for role in roles])
+                await session.commit()
+        except (discord.HTTPException, SQLAlchemyError):
+            restore_failed = False
+            for channel, overwrites in updated:
+                try:
+                    await channel.edit(overwrites=overwrites, reason="Restore application staff permissions")
+                except discord.HTTPException:
+                    restore_failed = True
+            description = "Проверьте права бота на управление каналами."
+            if restore_failed:
+                description += " Не все права в каналах удалось восстановить."
+            await interaction.followup.send(embed=EmbedBuilder.error("Роли не сохранены", description), ephemeral=True)
+            return
+        await interaction.followup.send(embed=EmbedBuilder.success("Роли сотрудников сохранены"), ephemeral=True)
 
     async def _accepted_selected(self, interaction: discord.Interaction) -> None:
         role = self.accepted_select.values[0]
+        if self.kind == ApplicationKind.AIRCRAFT:
+            if role.is_default() or role.managed:
+                await interaction.response.send_message(embed=EmbedBuilder.error("Выберите отдельную роль покупателей"), ephemeral=True)
+                return
+            async with async_session_maker() as session:
+                settings = await RecruitmentService.get_settings_by_id(session, self.settings_id, lock=True)
+                settings.applicant_role_id = role.id
+                await session.commit()
+            await interaction.response.send_message(
+                embed=EmbedBuilder.success("Роль покупателей сохранена", role.mention), ephemeral=True,
+            )
+            return
         try:
             RolePanelService.validate_assignable(interaction.guild, role)
         except RoleAssignmentError as exc:
@@ -389,7 +465,7 @@ class RecruitmentRolesView(AdminOnlyView):
 
 def form_embed(settings) -> discord.Embed:
     embed = discord.Embed(
-        title="Форма вступления",
+        title="Форма заявки",
         description=(
             "До 20 вопросов. Discord показывает по 5 полей за шаг; "
             "длинная форма автоматически становится многошаговой."

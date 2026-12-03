@@ -5,7 +5,11 @@ import logging
 import discord
 
 from database.session import async_session_maker
-from modules.recruitment.service import RecruitmentError, RecruitmentService
+from modules.recruitment.service import (
+    APPLICATION_TITLES,
+    RecruitmentError,
+    RecruitmentService,
+)
 from utils.embeds import EmbedBuilder
 from utils.permissions import PermissionChecker
 
@@ -35,14 +39,22 @@ class RecruitmentPanelView(discord.ui.View):
     async def _apply(self, interaction: discord.Interaction) -> None:
         async with async_session_maker() as session:
             settings = await RecruitmentService.get_settings_by_id(session, self.settings_id)
-            if settings is None or settings.guild_id != interaction.guild_id or not settings.enabled:
+            if (
+                settings is None or settings.guild_id != interaction.guild_id or not settings.enabled
+                or not interaction.message or interaction.message.id != settings.panel_message_id
+            ):
                 await interaction.response.send_message(
                     embed=EmbedBuilder.error("Приём заявок отключён"), ephemeral=True
                 )
                 return
+            try:
+                RecruitmentService.check_applicant(settings, interaction.user)
+            except RecruitmentError as exc:
+                await interaction.response.send_message(embed=EmbedBuilder.error("Нет доступа", str(exc)), ephemeral=True)
+                return
             if not settings.allow_multiple_active:
                 active = await RecruitmentService.active_for_user(
-                    session, interaction.guild_id, interaction.user.id
+                    session, interaction.guild_id, interaction.user.id, settings.kind
                 )
                 if active:
                     channel = f" <#{active.ticket_channel_id}>" if active.ticket_channel_id else ""
@@ -63,6 +75,7 @@ class RecruitmentPanelView(discord.ui.View):
         state = RecruitmentFormState(
             settings_id=self.settings_id,
             author_id=interaction.user.id,
+            title=APPLICATION_TITLES[settings.kind],
             questions=[
                 {
                     "id": row.id,
@@ -80,10 +93,11 @@ class RecruitmentPanelView(discord.ui.View):
 
 
 class RecruitmentFormState:
-    def __init__(self, settings_id: int, author_id: int, questions: list[dict]) -> None:
+    def __init__(self, settings_id: int, author_id: int, questions: list[dict], title: str = "Заявка на вступление") -> None:
         self.settings_id = settings_id
         self.author_id = author_id
         self.questions = questions
+        self.title = title
         self.answers: list[dict] = []
 
 
@@ -91,7 +105,7 @@ class RecruitmentPageModal(discord.ui.Modal):
     def __init__(self, state: RecruitmentFormState, offset: int) -> None:
         page = offset // 5 + 1
         pages = (len(state.questions) + 4) // 5
-        super().__init__(title=f"Заявка на вступление · {page}/{pages}")
+        super().__init__(title=f"{state.title} · {page}/{pages}")
         self.state = state
         self.offset = offset
         self.page_questions = state.questions[offset:offset + 5]
@@ -192,11 +206,12 @@ class RecruitmentTicketView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         async with async_session_maker() as session:
-            allowed = await PermissionChecker.is_recruitment_staff(interaction, session)
+            application = await RecruitmentService.get_application(session, self.application_id)
+            allowed = await PermissionChecker.is_recruitment_staff(interaction, session, application)
         if allowed:
             return True
         await interaction.response.send_message(
-            embed=EmbedBuilder.error("Нет доступа", "Требуется роль рекрутера."),
+            embed=EmbedBuilder.error("Нет доступа", "Требуется роль сотрудника этой панели."),
             ephemeral=True,
         )
         return False
@@ -269,7 +284,8 @@ class RecruitmentRejectModal(discord.ui.Modal, title="Отклонение за�
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         async with async_session_maker() as session:
-            allowed = await PermissionChecker.is_recruitment_staff(interaction, session)
+            application = await RecruitmentService.get_application(session, self.application_id)
+            allowed = await PermissionChecker.is_recruitment_staff(interaction, session, application)
         if not allowed:
             await interaction.response.send_message(
                 embed=EmbedBuilder.error("Нет доступа"), ephemeral=True

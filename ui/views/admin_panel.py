@@ -301,6 +301,23 @@ class AdminPanelView(discord.ui.View):
     async def manage_recruitment(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        from database.models import ApplicationKind
+
+        await self._manage_application_panel(interaction, ApplicationKind.MEMBERSHIP)
+
+    @discord.ui.button(label="Заявки на союзника", style=discord.ButtonStyle.primary, row=4)
+    async def manage_alliances(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from database.models import ApplicationKind
+
+        await self._manage_application_panel(interaction, ApplicationKind.ALLIANCE)
+
+    @discord.ui.button(label="Продажа самолётов", style=discord.ButtonStyle.primary, row=4)
+    async def manage_aircraft(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from database.models import ApplicationKind
+
+        await self._manage_application_panel(interaction, ApplicationKind.AIRCRAFT)
+
+    async def _manage_application_panel(self, interaction: discord.Interaction, kind) -> None:
         from modules.recruitment.admin import RecruitmentAdminView, settings_embed
         from modules.recruitment.service import RecruitmentService
 
@@ -310,13 +327,13 @@ class AdminPanelView(discord.ui.View):
                     embed=EmbedBuilder.error("Нет доступа"), ephemeral=True
                 )
                 return
-            settings = await RecruitmentService.get_or_create_settings(session, self.guild_id)
+            settings = await RecruitmentService.get_or_create_settings(session, self.guild_id, kind)
             await session.commit()
             settings_id = settings.id
             embed = settings_embed(settings)
         await interaction.response.send_message(
             embed=embed,
-            view=RecruitmentAdminView(self.guild_id, settings_id),
+            view=RecruitmentAdminView(self.guild_id, settings_id, kind),
             ephemeral=True,
         )
 

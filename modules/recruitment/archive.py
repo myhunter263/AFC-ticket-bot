@@ -10,6 +10,7 @@ import discord
 from sqlalchemy import select
 
 from database.models import (
+    ApplicationKind,
     AuditLog,
     Guild,
     RecruitmentApplication,
@@ -22,12 +23,20 @@ from utils.recruitment_transcript import archive_files, collect_messages
 
 logger = logging.getLogger(__name__)
 TOPIC = "Hector recruitment audit — закрытый журнал заявок на вступление"
+ARCHIVE_CHANNELS = {
+    ApplicationKind.MEMBERSHIP: ("hector-recruitment-archive", TOPIC),
+    ApplicationKind.ALLIANCE: ("hector-alliance-archive", "Hector · закрытый журнал заявок на союзника"),
+    ApplicationKind.AIRCRAFT: ("hector-aircraft-archive", "Hector · закрытый журнал заказов самолётов"),
+}
 
 
-async def ensure_destination(guild):
+async def ensure_destination(guild, kind=ApplicationKind.MEMBERSHIP):
+    name, topic = ARCHIVE_CHANNELS[kind]
     async with async_session_maker() as session:
         db_guild = await session.get(Guild, guild.id, with_for_update=True)
-        settings = await session.scalar(select(RecruitmentSettings).where(RecruitmentSettings.guild_id == guild.id))
+        settings = await session.scalar(select(RecruitmentSettings).where(
+            RecruitmentSettings.guild_id == guild.id, RecruitmentSettings.kind == kind,
+        ))
         if not db_guild or not settings:
             raise ValueError("Настройки заявок не найдены.")
         permissions = {
@@ -38,7 +47,7 @@ async def ensure_destination(guild):
         roles = await session.scalars(select(StaffRole).where(StaffRole.guild_id == guild.id, StaffRole.role_type == "admin"))
         for row in roles:
             role = guild.get_role(row.role_id)
-            if role:
+            if role and not role.is_default():
                 permissions[role] = discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=False)
         category = guild.get_channel(db_guild.archive_category_id) if db_guild.archive_category_id else None
         if not isinstance(category, discord.CategoryChannel) or len(category.channels) >= 49:
@@ -48,10 +57,9 @@ async def ensure_destination(guild):
             await category.edit(overwrites=permissions, reason="Private recruitment archive")
         channel = guild.get_channel(settings.archive_channel_id) if settings.archive_channel_id else None
         if not isinstance(channel, discord.TextChannel):
-            channel = next((c for c in guild.text_channels if c.topic == TOPIC), None)
+            channel = next((c for c in guild.text_channels if c.topic == topic and c.name == name), None)
         if channel is None:
-            channel = await guild.create_text_channel("hector-recruitment-archive", category=category,
-                overwrites=permissions, topic=TOPIC)
+            channel = await guild.create_text_channel(name, category=category, overwrites=permissions, topic=topic)
         else:
             await channel.edit(overwrites=permissions, reason="Private recruitment audit log")
         settings.archive_channel_id = channel.id
@@ -60,9 +68,8 @@ async def ensure_destination(guild):
 
 
 async def archive_application(guild, application_id: int, actor_id: int | None = None):
-    from modules.recruitment.service import RecruitmentError
+    from modules.recruitment.service import APPLICATION_TITLES, RecruitmentError
 
-    log_channel, category, permissions = await ensure_destination(guild)
     async with async_session_maker() as session:
         application = await session.get(RecruitmentApplication, application_id, with_for_update=True)
         if not application or application.guild_id != guild.id:
@@ -72,6 +79,7 @@ async def archive_application(guild, application_id: int, actor_id: int | None =
         channel = guild.get_channel(application.ticket_channel_id)
         if not isinstance(channel, discord.TextChannel):
             raise RecruitmentError("Исходный канал не найден; переписка не архивирована.")
+        log_channel, category, permissions = await ensure_destination(guild, application.kind)
         if application.archive_message_id:
             try:
                 await log_channel.fetch_message(application.archive_message_id)
@@ -99,7 +107,7 @@ async def archive_application(guild, application_id: int, actor_id: int | None =
                 member = guild.get_member(user_id) if user_id else None
                 return f"{member.display_name if member else 'Пользователь'} ({user_id})" if user_id else "Не зафиксировано"
             status = "Принят" if application.status == "ACCEPTED" else "Отклонён"
-            title = f"Заявка на вступление №{application.id} · {status}"
+            title = f"{APPLICATION_TITLES[application.kind]} №{application.id} · {status}"
             summary = [f"Автор: {who(application.user_id)}", f"Решение принял: {who(application.reviewer_id)}",
                 f"Закрыл: {who(closer)}", f"Создана: {application.created_at} UTC",
                 f"Решение: {application.reviewed_at} UTC", f"Закрыта: {closed_at} UTC",
